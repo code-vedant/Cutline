@@ -1,0 +1,6 @@
+{
+  "name": "Cutline",
+  "description": "Minimal dark-mode personal fat-loss cut tracker with calorie and macro rings, one-tap staple meal logging, 6-day PPL overload workouts, and rolling-average progress analytics backed by Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
