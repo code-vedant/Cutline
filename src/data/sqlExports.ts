@@ -173,7 +173,34 @@ $$;
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
-  for each row execute function public.handle_new_user();`;
+  for each row execute function public.handle_new_user();
+
+-- Grants & Realtime (required on Supabase projects with restricted defaults)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.daily_logs to authenticated;
+grant select, insert, update, delete on public.food_templates to authenticated;
+grant select, insert, update, delete on public.meal_entries to authenticated;
+grant execute on function public.seed_default_food_templates(uuid) to authenticated;
+
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array['profiles', 'daily_logs', 'food_templates', 'meal_entries'] loop
+    if not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+    end if;
+  end loop;
+exception when undefined_object then
+  null;
+end $$;`;
 
 export const SEED_SQL = `-- Cutline: Seed Script for the 10 Pre-Seeded Staple Foods (1,650 kcal total)
 -- Seed every existing user in auth.users without food_templates yet:

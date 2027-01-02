@@ -1,12 +1,14 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Database,
   Download,
   LogOut,
+  RefreshCw,
   RotateCcw,
   Target,
+  Upload,
   User,
   X,
 } from 'lucide-react';
@@ -21,6 +23,9 @@ interface SettingsModalProps {
   onSaveProfile: (profile: Profile) => void;
   syncMode: SyncMode;
   syncMessage: string | null;
+  syncing: boolean;
+  onSyncNow: () => void;
+  onImportBackup: (snapshot: AppDataSnapshot) => void | Promise<void>;
   userEmail: string | null;
   onAuthChanged: () => void;
   snapshot: AppDataSnapshot;
@@ -36,6 +41,9 @@ export function SettingsModal({
   onSaveProfile,
   syncMode,
   syncMessage,
+  syncing,
+  onSyncNow,
+  onImportBackup,
   userEmail,
   onAuthChanged,
   snapshot,
@@ -53,8 +61,29 @@ export function SettingsModal({
   const [authStatus, setAuthStatus] = useState<{ kind: 'idle' | 'loading' | 'error' | 'ok'; text?: string }>({
     kind: 'idle',
   });
+  const [importError, setImportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) setDraft(profile);
+  }, [open, profile]);
 
   if (!open) return null;
+
+  const handleImportFile = async (file: File | null) => {
+    if (!file) return;
+    setImportError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as AppDataSnapshot;
+      if (!parsed || !parsed.profile || !Array.isArray(parsed.foodTemplates)) {
+        setImportError('Invalid backup file format.');
+        return;
+      }
+      await onImportBackup(parsed);
+    } catch {
+      setImportError('Could not read backup JSON file.');
+    }
+  };
 
   const handleSaveTargets = (e: FormEvent) => {
     e.preventDefault();
@@ -279,7 +308,7 @@ export function SettingsModal({
               </label>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#262626]">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -294,18 +323,50 @@ export function SettingsModal({
                     <Download className="w-3.5 h-3.5" />
                     <span>Export JSON</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onResetDemoData();
-                      onClose();
-                    }}
-                    className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#9ca3af] hover:text-[#fb7185] hover:border-[#fb7185]/40 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Demo</span>
-                  </button>
+                  {syncMode === 'supabase' && (
+                    <label className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#e5e5e5] hover:border-[#a3e635]/40 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-[#a3e635]" />
+                      <span>Import JSON</span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="sr-only"
+                        onChange={(e) => {
+                          void handleImportFile(e.target.files?.[0] ?? null);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  )}
+                  {syncMode === 'supabase' ? (
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={() => {
+                        onSyncNow();
+                      }}
+                      className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#e5e5e5] hover:border-[#a3e635]/40 disabled:opacity-60 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                      <span>{syncing ? 'Syncing…' : 'Sync Cloud'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDemoData();
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#9ca3af] hover:text-[#fb7185] hover:border-[#fb7185]/40 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Demo</span>
+                    </button>
+                  )}
                 </div>
+                {importError && (
+                  <p className="w-full text-xs text-[#fb7185]">{importError}</p>
+                )}
 
                 <button
                   type="submit"
@@ -322,36 +383,53 @@ export function SettingsModal({
               <div className="rounded-xl bg-[#0d0d0d] border border-[#262626] p-4 space-y-1">
                 <p className="text-xs font-medium text-[#e5e5e5]">
                   Storage mode:{' '}
-                  <span className="text-[#a3e635]">
+                  <span
+                    className={
+                      syncMode === 'supabase' ? 'text-[#a3e635]' : 'text-[#fbbf24]'
+                    }
+                  >
                     {syncMode === 'supabase'
                       ? 'Supabase PostgreSQL (Synced)'
                       : syncMode === 'needs_migration'
-                        ? 'Supabase Auth connected — SQL migration pending'
-                        : 'Local browser storage'}
+                        ? 'Supabase setup needed'
+                        : 'Cached browser storage (Offline)'}
                   </span>
                 </p>
                 <p className="text-xs text-[#9ca3af]">
                   {syncMessage ||
-                    (isSupabaseConfigured
-                      ? 'Sign in with your Supabase account to sync your logs across devices.'
-                      : 'Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env to enable cloud sync.')}
+                    (syncMode === 'supabase'
+                      ? `Loaded ${snapshot.dailyLogs.length} daily logs, ${snapshot.mealEntries.length} meal entries, and ${snapshot.foodTemplates.filter((t) => t.is_active).length} active staples.`
+                      : isSupabaseConfigured
+                        ? 'Sign in with your Supabase account to sync your logs across devices.'
+                        : 'Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env to enable cloud sync.')}
                 </p>
               </div>
 
               {userEmail ? (
-                <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-[#0d0d0d] border border-[#262626]">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#0d0d0d] border border-[#262626]">
+                  <div className="min-w-0">
                     <p className="text-xs text-[#9ca3af]">Signed in as</p>
-                    <p className="text-sm font-medium text-[#f5f5f5] mt-0.5">{userEmail}</p>
+                    <p className="text-sm font-medium text-[#f5f5f5] mt-0.5 truncate">{userEmail}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleSignOut}
-                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#e5e5e5] hover:border-[#fb7185]/40 hover:text-[#fb7185] cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={onSyncNow}
+                      className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#e5e5e5] hover:border-[#a3e635]/40 hover:text-[#a3e635] disabled:opacity-60 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                      <span>{syncing ? 'Syncing…' : 'Sync Now'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
+                      className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#1a1a1a] border border-[#262626] text-xs font-medium text-[#e5e5e5] hover:border-[#fb7185]/40 hover:text-[#fb7185] cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
                 </div>
               ) : isSupabaseConfigured ? (
                 <form onSubmit={handleAuthSubmit} className="space-y-4">

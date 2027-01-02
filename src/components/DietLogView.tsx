@@ -3,19 +3,26 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
 import { addDaysISO, getDisplayDate } from '../data/defaults';
-import { MealEntry, Profile } from '../types';
+import { FoodTemplate, MealEntry, Profile } from '../types';
+import {
+  FoodEditorMode,
+  FoodEditorSheet,
+  FoodEditorValues,
+} from './FoodEditorSheet';
 
 interface DietLogViewProps {
   profile: Profile;
   selectedDate: string;
   onSelectDate: (date: string) => void;
   meals: MealEntry[];
+  foodTemplates: FoodTemplate[];
   onToggleMeal: (meal: MealEntry) => void;
   onUpdateMultiplier: (meal: MealEntry, multiplier: number) => void;
   onDeleteCustomMeal: (mealId: string) => void;
@@ -27,6 +34,10 @@ interface DietLogViewProps {
     carbs: number;
     fat: number;
   }) => void;
+  onUpdateCustomMeal: (mealId: string, values: FoodEditorValues) => void;
+  onAddStaple: (values: FoodEditorValues) => void;
+  onUpdateStaple: (templateId: string, values: FoodEditorValues) => void;
+  onDeleteStaple: (templateId: string) => void;
   onCheckAllStaples: () => void;
   onUncheckAllMeals: () => void;
 }
@@ -38,14 +49,20 @@ export function DietLogView({
   selectedDate,
   onSelectDate,
   meals,
+  foodTemplates,
   onToggleMeal,
   onUpdateMultiplier,
   onDeleteCustomMeal,
   onAddCustomMeal,
+  onUpdateCustomMeal,
+  onAddStaple,
+  onUpdateStaple,
+  onDeleteStaple,
   onCheckAllStaples,
   onUncheckAllMeals,
 }: DietLogViewProps) {
   const [showCustomForm, setShowCustomForm] = useState(false);
+  const [editorMode, setEditorMode] = useState<FoodEditorMode | null>(null);
 
   const [name, setName] = useState('');
   const [quantity, setQuantity] = useState('1 serving');
@@ -178,6 +195,47 @@ export function DietLogView({
     </div>
   );
 
+  const openEditForMeal = (meal: MealEntry, isCustom: boolean) => {
+    const mult = meal.multiplier > 0 ? meal.multiplier : 1;
+    if (!isCustom && meal.food_template_id) {
+      const tpl = foodTemplates.find((t) => t.id === meal.food_template_id);
+      const baseQty = tpl?.default_quantity ?? meal.base_quantity ?? meal.quantity_label;
+      const baseKcal = tpl?.calories ?? meal.base_calories ?? meal.calories / mult;
+      const baseP = tpl?.protein ?? meal.base_protein ?? meal.protein / mult;
+      const baseC = tpl?.carbs ?? meal.base_carbs ?? meal.carbs / mult;
+      const baseF = tpl?.fat ?? meal.base_fat ?? meal.fat / mult;
+
+      setEditorMode({
+        kind: 'edit-staple',
+        templateId: meal.food_template_id,
+        activeMultiplier: mult,
+        initial: {
+          name: tpl?.name ?? meal.name,
+          quantity: baseQty,
+          calories: baseKcal,
+          protein: baseP,
+          carbs: baseC,
+          fat: baseF,
+        },
+      });
+      return;
+    }
+
+    setEditorMode({
+      kind: 'edit-custom',
+      mealId: meal.id,
+      activeMultiplier: mult,
+      initial: {
+        name: meal.name,
+        quantity: meal.base_quantity ?? meal.quantity_label,
+        calories: meal.base_calories ?? meal.calories / mult,
+        protein: meal.base_protein ?? meal.protein / mult,
+        carbs: meal.base_carbs ?? meal.carbs / mult,
+        fat: meal.base_fat ?? meal.fat / mult,
+      },
+    });
+  };
+
   const renderTodoRow = (meal: MealEntry, isCustom: boolean) => (
     <div
       key={meal.id}
@@ -185,7 +243,7 @@ export function DietLogView({
         meal.consumed ? 'bg-[#a3e635]/[0.04]' : 'bg-transparent'
       }`}
     >
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-2.5 sm:gap-3">
         {/* Tap row to toggle */}
         <button
           type="button"
@@ -215,9 +273,9 @@ export function DietLogView({
           </div>
         </button>
 
-        {/* Right: Calories/Macros + delete if custom */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="font-num text-right">
+        {/* Right: Calories/Macros + edit / delete */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="font-num text-right mr-0.5">
             <p
               className={`text-[13.5px] sm:text-sm font-semibold ${
                 meal.consumed ? 'text-[#a3e635]' : 'text-[#6b7280]'
@@ -242,6 +300,15 @@ export function DietLogView({
               </span>
             </p>
           </div>
+
+          <button
+            type="button"
+            onClick={() => openEditForMeal(meal, isCustom)}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[#525252] hover:text-[#e5e5e5] hover:bg-white/[0.06] active:bg-white/[0.1] cursor-pointer transition-colors"
+            aria-label={`Edit ${meal.name}`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
 
           {isCustom && (
             <button
@@ -485,18 +552,28 @@ export function DietLogView({
               Daily staples
             </h2>
             <p className="text-[11px] sm:text-xs text-[#6b7280] mt-0.5">
-              {stapleMeals.filter((m) => m.consumed).length} / {stapleMeals.length} ticked · tap row to toggle
+              {stapleMeals.filter((m) => m.consumed).length} / {stapleMeals.length} ticked · tap pencil to edit
             </p>
           </div>
-          {tickedMeals.length > 0 && !allTicked && (
+          <div className="flex items-center gap-2">
+            {tickedMeals.length > 0 && !allTicked && (
+              <button
+                type="button"
+                onClick={onUncheckAllMeals}
+                className="sm:hidden text-xs font-medium text-[#9ca3af] active:text-[#f5f5f5] px-2 py-1"
+              >
+                Reset
+              </button>
+            )}
             <button
               type="button"
-              onClick={onUncheckAllMeals}
-              className="sm:hidden text-xs font-medium text-[#9ca3af] active:text-[#f5f5f5]"
+              onClick={() => setEditorMode({ kind: 'add-staple' })}
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-xl bg-[#1a1a1a] border border-[#2a2a2a] text-xs font-medium text-[#e5e5e5] hover:border-[#a3e635]/50 hover:text-[#a3e635] active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             >
-              Reset
+              <Plus className="w-3.5 h-3.5 text-[#a3e635]" />
+              <span>Staple</span>
             </button>
-          )}
+          </div>
         </div>
         <div className="divide-y divide-[#1f1f1f]">
           {stapleMeals.map((meal) => renderTodoRow(meal, false))}
@@ -515,6 +592,36 @@ export function DietLogView({
             {customMeals.map((meal) => renderTodoRow(meal, true))}
           </div>
         </section>
+      )}
+
+      {editorMode && (
+        <FoodEditorSheet
+          mode={editorMode}
+          onClose={() => setEditorMode(null)}
+          onSave={(values) => {
+            if (editorMode.kind === 'add-staple') {
+              onAddStaple(values);
+            } else if (editorMode.kind === 'edit-staple') {
+              onUpdateStaple(editorMode.templateId, values);
+            } else {
+              onUpdateCustomMeal(editorMode.mealId, values);
+            }
+            setEditorMode(null);
+          }}
+          onDelete={
+            editorMode.kind === 'edit-staple'
+              ? () => {
+                  onDeleteStaple(editorMode.templateId);
+                  setEditorMode(null);
+                }
+              : editorMode.kind === 'edit-custom'
+                ? () => {
+                    onDeleteCustomMeal(editorMode.mealId);
+                    setEditorMode(null);
+                  }
+                : undefined
+          }
+        />
       )}
     </div>
   );

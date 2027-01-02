@@ -54,6 +54,7 @@ export interface MealEntry {
   base_protein?: number;
   base_carbs?: number;
   base_fat?: number;
+  created_at?: string;
 }
 
 export interface AppDataSnapshot {

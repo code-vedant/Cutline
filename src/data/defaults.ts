@@ -169,6 +169,40 @@ export function createId(): string {
   return 'id-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
 }
 
+/**
+ * Generates a deterministic RFC-4122-shaped UUID from (userId, logDate, foodTemplateId)
+ * so two devices ticking the same unticked staple simultaneously upsert the exact same row
+ * in Supabase instead of creating duplicates.
+ */
+export function deterministicMealId(
+  userId: string,
+  logDate: string,
+  foodTemplateId: string,
+): string {
+  const input = `cutline:${userId}:${logDate}:${foodTemplateId}`;
+  // Compute 4 independent 32-bit FNV-1a-style hashes for 128 bits of entropy
+  const seeds = [0x811c9dc5, 0x9e3779b1, 0x85ebca6b, 0xc2b2ae35];
+  const words = seeds.map((seed, sIdx) => {
+    let h = seed >>> 0;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i) + sIdx * 31;
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    // Final avalanche mix
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35) >>> 0;
+    h ^= h >>> 16;
+    return h >>> 0;
+  });
+
+  // Set UUID version 5-ish nibble & RFC-4122 variant bits
+  const hex = words.map((w) => w.toString(16).padStart(8, '0')).join('');
+  const variantNibble = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variantNibble}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 export function scaleQuantityLabel(baseLabel: string, multiplier: number): string {
   if (multiplier === 1) return baseLabel;
   const match = baseLabel.match(/^(\d+(?:\.\d+)?)\s*(g|ml|tsp|tbsp|medium|scoop|slice|egg|pc)?$/i);
@@ -220,10 +254,22 @@ export function buildStandardMealsForDate(
     }));
 }
 
+export function buildEmptyAccountSnapshot(userId: string): AppDataSnapshot {
+  return {
+    profile: { ...DEFAULT_PROFILE, id: userId },
+    dailyLogs: [],
+    foodTemplates: buildFoodTemplates(userId),
+    mealEntries: [],
+  };
+}
+
 /**
  * Merges all active food staple templates with the saved meal_entries for a given date
  * so the Diet Log always acts like a todo checklist where every staple is visible and
  * ticking an item adds it to the day's live calorie & macro calculations.
+ * Deduplicates multiple saved rows referencing the same staple template so cross-device
+ * races never double-count calories, and anchors base macros to the template to avoid
+ * integer rounding drift after cloud reloads.
  */
 export function buildTodoMealsForDate(
   dateStr: string,
@@ -237,23 +283,38 @@ export function buildTodoMealsForDate(
 
   const matchedIds = new Set<string>();
 
+  const pickCanonicalEntry = (matches: MealEntry[]): MealEntry => {
+    if (matches.length === 1) return matches[0];
+    return [...matches].sort((a, b) => {
+      if (a.consumed !== b.consumed) return a.consumed ? -1 : 1;
+      const aTime = a.created_at ? Date.parse(a.created_at) : 0;
+      const bTime = b.created_at ? Date.parse(b.created_at) : 0;
+      return bTime - aTime;
+    })[0];
+  };
+
   const stapleRows: MealEntry[] = activeTemplates.map((tpl) => {
-    const existing = savedEntriesForDate.find(
+    const matches = savedEntriesForDate.filter(
       (m) =>
         m.food_template_id === tpl.id ||
         (!m.food_template_id && m.name.toLowerCase() === tpl.name.toLowerCase()),
     );
 
-    if (existing) {
-      matchedIds.add(existing.id);
+    if (matches.length > 0) {
+      // Mark ALL matching rows as matched so duplicates never leak into customRows
+      for (const m of matches) matchedIds.add(m.id);
+      const existing = pickCanonicalEntry(matches);
+      const mult = existing.multiplier > 0 ? existing.multiplier : 1;
       return {
         ...existing,
         food_template_id: existing.food_template_id ?? tpl.id,
-        base_quantity: existing.base_quantity ?? tpl.default_quantity,
-        base_calories: existing.base_calories ?? tpl.calories,
-        base_protein: existing.base_protein ?? tpl.protein,
-        base_carbs: existing.base_carbs ?? tpl.carbs,
-        base_fat: existing.base_fat ?? tpl.fat,
+        // Always anchor base values to the active template to avoid rounding drift on reload
+        base_quantity: tpl.default_quantity,
+        base_calories: tpl.calories,
+        base_protein: tpl.protein,
+        base_carbs: tpl.carbs,
+        base_fat: tpl.fat,
+        multiplier: mult,
       };
     }
 
